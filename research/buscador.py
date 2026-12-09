@@ -1,673 +1,1243 @@
+
 """
-Buscador Académico Multi-Fuente
-================================
-Consulta: Semantic Scholar, OpenAlex, CrossRef, PubMed, Europe PMC,
-          DOAJ, arXiv, SciELO, Open Library,
-          BASE (Bielefeld), CORE.ac.uk, búsqueda web general,
-          Wikipedia ES/EN/PT (contenido + referencias reales).
+MonografiasBot1 V2
+==================
+Motor de búsqueda académica y documental.
+
+Objetivos:
+- Consultar fuentes académicas y repositorios.
+- Normalizar los metadatos recuperados.
+- Evitar duplicados.
+- Diferenciar fuentes académicas, catálogos y contexto web.
+- No declarar documentos verificados sin comprobación.
+- Mantener compatibilidad con los agentes de V1.
+
+Compatibilidad:
+buscar(tema, max_resultados=50) -> list[dict]
+
+Los campos legacy se conservan:
+titulo, autores, anio, resumen, doi, url,
+revista, fuente, idioma.
+
+No requiere nuevas dependencias.
 """
 
-import requests
-import urllib.parse
-import time
+import hashlib
+import html
+import logging
 import re
+import time
+import xml.etree.ElementTree as ET
+
+from typing import Any
+from urllib.parse import quote
+
+import requests
+
+
+logger = logging.getLogger(__name__)
 
 
 class BuscadorAcademico:
-    def __init__(self, timeout: int = 12):
+
+    def __init__(self, timeout: int = 15):
+
         self.timeout = timeout
+
         self.session = requests.Session()
+
         self.session.headers.update({
-            'User-Agent': 'MonografiasBot/1.0 (academic research; mailto:research@monografiasbot.com)'
+            "User-Agent": (
+                "MonografiasBot1/2.0 "
+                "(academic-documentary-research)"
+            ),
+            "Accept": "application/json, application/xml, text/xml, */*",
         })
 
-    def buscar(self, tema: str, max_resultados: int = 50) -> list[dict]:
-        """Busca en todas las fuentes y retorna lista unificada de resultados."""
-        print(f"   🔍 Buscando: '{tema}'")
-        todos = []
+        self.ultimo_informe = {
+            "tema": "",
+            "fuentes": {},
+            "total_recuperado": 0,
+            "total_final": 0,
+        }
 
-        fuentes = [
-            ("Semantic Scholar", self._semantic_scholar),
-            ("OpenAlex",         self._openalex),
-            ("CrossRef",         self._crossref),
-            ("PubMed",           self._pubmed),
-            ("Europe PMC",       self._europe_pmc),
-            ("DOAJ",             self._doaj),
-            ("arXiv",            self._arxiv),
-            ("SciELO",           self._scielo),
-            ("Open Library",     self._open_library),
-            ("CORE.ac.uk",       self._core),
-            ("BASE",             self._base),
-            ("Web General",      self._web_general),
-            ("Wikipedia ES",     self._wikipedia_es),
-            ("Wikipedia EN",     self._wikipedia_en),
-            ("Wikipedia PT",     self._wikipedia_pt),
+        self.fuentes = [
+            ("Semantic Scholar", self._buscar_semantic_scholar),
+            ("OpenAlex", self._buscar_openalex),
+            ("Crossref", self._buscar_crossref),
+            ("PubMed", self._buscar_pubmed),
+            ("Europe PMC", self._buscar_europe_pmc),
+            ("DOAJ", self._buscar_doaj),
+            ("arXiv", self._buscar_arxiv),
+            ("CORE", self._buscar_core),
+            ("BASE", self._buscar_base),
+            ("Open Library", self._buscar_open_library),
+            ("DuckDuckGo", self._buscar_duckduckgo),
+            ("Wikipedia ES", self._buscar_wikipedia_es),
+            ("Wikipedia EN", self._buscar_wikipedia_en),
+            ("Wikipedia PT", self._buscar_wikipedia_pt),
         ]
 
-        por_fuente = max(3, max_resultados // len(fuentes))
 
-        for nombre, fn in fuentes:
+    # =========================================================
+    # MÉTODO PRINCIPAL
+    # =========================================================
+
+    def buscar(self, tema: str, max_resultados: int = 50) -> list[dict]:
+
+        tema = str(tema or "").strip()
+
+        if not tema:
+            self.ultimo_informe = {
+                "tema": "",
+                "fuentes": {},
+                "total_recuperado": 0,
+                "total_final": 0,
+                "error": "El tema de búsqueda está vacío.",
+            }
+            return []
+
+        try:
+            max_resultados = int(max_resultados)
+        except (TypeError, ValueError):
+            max_resultados = 50
+
+        max_resultados = max(1, min(max_resultados, 200))
+
+        resultados = []
+
+        self.ultimo_informe = {
+            "tema": tema,
+            "fuentes": {},
+            "total_recuperado": 0,
+            "total_final": 0,
+        }
+
+        # Distribución equilibrada de resultados.
+        por_fuente = max(3, (max_resultados * 2) // len(self.fuentes))
+
+        for nombre, funcion in self.fuentes:
+
+            informe = {
+                "estado": "pendiente",
+                "resultados": 0,
+                "error": None,
+            }
+
             try:
-                resultados = fn(tema, por_fuente)
-                todos.extend(resultados)
-                print(f"      ✓ {nombre}: {len(resultados)} resultados")
-                time.sleep(0.3)
+
+                encontrados = funcion(tema, por_fuente)
+
+                if encontrados is None:
+                    encontrados = []
+
+                normalizados = []
+
+                for item in encontrados:
+
+                    if not isinstance(item, dict):
+                        continue
+
+                    documento = self._normalizar(
+                        item,
+                        fuente=nombre
+                    )
+
+                    if documento and documento["titulo"]:
+                        normalizados.append(documento)
+
+                resultados.extend(normalizados)
+
+                informe["estado"] = "consultada"
+                informe["resultados"] = len(normalizados)
+
+            except requests.exceptions.HTTPError as e:
+
+                informe["estado"] = "error_http"
+                informe["error"] = str(e)[:300]
+
+                logger.warning(
+                    "Error HTTP en %s: %s",
+                    nombre,
+                    e
+                )
+
+            except requests.exceptions.RequestException as e:
+
+                informe["estado"] = "error_conexion"
+                informe["error"] = str(e)[:300]
+
+                logger.warning(
+                    "Error de conexión en %s: %s",
+                    nombre,
+                    e
+                )
+
             except Exception as e:
-                print(f"      ⚠ {nombre}: {str(e)[:60]}")
 
-        # Deduplicar por título
-        vistos = set()
-        unicos = []
-        for r in todos:
-            clave = r.get('titulo', '').lower()[:60]
-            if clave and clave not in vistos:
-                vistos.add(clave)
-                unicos.append(r)
+                informe["estado"] = "error"
+                informe["error"] = str(e)[:300]
 
-        return unicos[:max_resultados]
+                logger.exception(
+                    "Error inesperado en %s",
+                    nombre
+                )
 
-    # ── Semantic Scholar ───────────────────────────────────────────────────────
-    def _semantic_scholar(self, tema: str, n: int) -> list[dict]:
-        url = "https://api.semanticscholar.org/graph/v1/paper/search"
-        params = {
-            'query': tema,
-            'limit': n,
-            'fields': 'title,authors,year,abstract,externalIds,venue'
+            self.ultimo_informe["fuentes"][nombre] = informe
+
+            # Pausa moderada para no saturar los servicios.
+            time.sleep(0.25)
+
+        self.ultimo_informe["total_recuperado"] = len(resultados)
+
+        resultados = self._deduplicar(resultados)
+
+        resultados = resultados[:max_resultados]
+
+        self.ultimo_informe["total_final"] = len(resultados)
+
+        return resultados
+
+
+    # =========================================================
+    # NORMALIZACIÓN
+    # =========================================================
+
+    def _normalizar(self, item: dict, fuente: str) -> dict:
+
+        titulo = self._limpiar(
+            item.get("titulo")
+            or item.get("title")
+            or item.get("name")
+        )
+
+        if not titulo:
+            return {}
+
+        autores_originales = (
+            item.get("autores")
+            or item.get("authors")
+            or []
+        )
+
+        autores_lista = self._normalizar_autores(
+            autores_originales
+        )
+
+        autores_texto = ", ".join(autores_lista)
+
+        anio = self._limpiar(
+            item.get("anio")
+            or item.get("year")
+            or item.get("published")
+            or ""
+        )
+
+        coincidencia_anio = re.search(
+            r"\b(19|20)\d{2}\b",
+            anio
+        )
+
+        anio = (
+            coincidencia_anio.group(0)
+            if coincidencia_anio
+            else ""
+        )
+
+        doi = self._limpiar(
+            item.get("doi")
+            or item.get("DOI")
+            or ""
+        )
+
+        doi = re.sub(
+            r"^https?://(dx\.)?doi\.org/",
+            "",
+            doi,
+            flags=re.IGNORECASE
+        ).strip()
+
+        url = self._limpiar(
+            item.get("url")
+            or item.get("link")
+            or item.get("pdf_url")
+            or ""
+        )
+
+        resumen = self._limpiar(
+            item.get("resumen")
+            or item.get("abstract")
+            or item.get("description")
+            or ""
+        )
+
+        revista = self._limpiar(
+            item.get("revista")
+            or item.get("journal")
+            or item.get("publication")
+            or ""
+        )
+
+        idioma = self._limpiar(
+            item.get("idioma")
+            or item.get("language")
+            or ""
+        )
+
+        tipo_fuente = item.get(
+            "tipo_fuente",
+            "indice_academico"
+        )
+
+        es_academica = item.get(
+            "es_academica",
+            True
+        )
+
+        es_contexto = item.get(
+            "es_contexto",
+            False
+        )
+
+        tipo_documento = item.get(
+            "tipo_documento",
+            "documento_academico"
+        )
+
+        # Identificador estable.
+        if doi:
+            identificador_base = doi.lower()
+        else:
+            identificador_base = (
+                self._normalizar_titulo(titulo)
+                + "|"
+                + anio
+            )
+
+        documento_id = hashlib.sha256(
+            identificador_base.encode("utf-8")
+        ).hexdigest()[:20]
+
+        # No confundir registro recuperado con documento verificado.
+        estado_verificacion = "registro_recuperado"
+
+        # Solo marcar texto completo cuando la fuente indica
+        # explícitamente una URL de texto completo o PDF.
+        texto_completo = bool(
+            item.get("texto_completo_disponible", False)
+            or item.get("pdf_url")
+        )
+
+        if item.get("pdf_url") and not url:
+            url = item["pdf_url"]
+
+        return {
+            # Identificación
+            "documento_id": documento_id,
+
+            # Campos compatibles con V1
+            "titulo": titulo,
+            "autores": autores_texto,
+            "anio": anio,
+            "resumen": resumen,
+            "doi": doi,
+            "url": url,
+            "revista": revista,
+            "fuente": fuente,
+            "idioma": idioma,
+
+            # Campos adicionales V2
+            "autores_lista": autores_lista,
+            "tipo_documento": tipo_documento,
+            "tipo_fuente": tipo_fuente,
+            "es_academica": bool(es_academica),
+            "es_contexto": bool(es_contexto),
+            "estado_verificacion": estado_verificacion,
+            "texto_completo_disponible": texto_completo,
+            "origenes": [fuente],
         }
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
-            return []
-        items = r.json().get('data', [])
-        results = []
-        for item in items:
-            autores = ", ".join([a.get('name','') for a in item.get('authors',[])][:3])
-            doi = item.get('externalIds', {}).get('DOI', '')
-            results.append({
-                'titulo':  item.get('title',''),
-                'autores': autores or 'Autor desconocido',
-                'anio':    str(item.get('year', 's.f.')),
-                'resumen': item.get('abstract','')[:400],
-                'doi':     doi,
-                'url':     f"https://doi.org/{doi}" if doi else '',
-                'revista': item.get('venue',''),
-                'fuente':  'Semantic Scholar',
-                'idioma':  'en',
-            })
-        return results
 
-    # ── OpenAlex ──────────────────────────────────────────────────────────────
-    def _openalex(self, tema: str, n: int) -> list[dict]:
-        url = "https://api.openalex.org/works"
-        params = {
-            'search': tema,
-            'per-page': n,
-            'select': 'title,authorships,publication_year,abstract_inverted_index,doi,primary_location,language'
-        }
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
-            return []
-        items = r.json().get('results', [])
-        results = []
-        for item in items:
-            autores = ", ".join([
-                a.get('author', {}).get('display_name','')
-                for a in item.get('authorships', [])[:3]
-            ])
-            doi = item.get('doi','').replace('https://doi.org/','')
-            aii = item.get('abstract_inverted_index') or {}
-            abstract = _reconstruct_abstract(aii)
-            loc = item.get('primary_location') or {}
-            revista = (loc.get('source') or {}).get('display_name','')
-            results.append({
-                'titulo':  item.get('title',''),
-                'autores': autores or 'Autor desconocido',
-                'anio':    str(item.get('publication_year','s.f.')),
-                'resumen': abstract[:400],
-                'doi':     doi,
-                'url':     item.get('doi',''),
-                'revista': revista,
-                'fuente':  'OpenAlex',
-                'idioma':  item.get('language','en') or 'en',
-            })
-        return results
 
-    # ── CrossRef ──────────────────────────────────────────────────────────────
-    def _crossref(self, tema: str, n: int) -> list[dict]:
-        url = "https://api.crossref.org/works"
-        params = {'query': tema, 'rows': n, 'select': 'title,author,published,abstract,DOI,container-title'}
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
-            return []
-        items = r.json().get('message', {}).get('items', [])
-        results = []
-        for item in items:
-            titulo = (item.get('title') or [''])[0]
-            autores_raw = item.get('author', [])
-            autores = ", ".join([
-                f"{a.get('family','')}, {a.get('given','')[0]}." if a.get('given') else a.get('family','')
-                for a in autores_raw[:3]
-            ])
-            anio = ''
-            pub = item.get('published', {})
-            dp  = pub.get('date-parts', [['']])
-            if dp and dp[0]:
-                anio = str(dp[0][0])
-            doi = item.get('DOI','')
-            revista = (item.get('container-title') or [''])[0]
-            results.append({
-                'titulo':  titulo,
-                'autores': autores or 'Autor desconocido',
-                'anio':    anio or 's.f.',
-                'resumen': _strip_html(item.get('abstract',''))[:400],
-                'doi':     doi,
-                'url':     f"https://doi.org/{doi}" if doi else '',
-                'revista': revista,
-                'fuente':  'CrossRef',
-                'idioma':  'en',
-            })
-        return results
+    def _normalizar_autores(self, autores: Any) -> list[str]:
 
-    # ── PubMed ────────────────────────────────────────────────────────────────
-    def _pubmed(self, tema: str, n: int) -> list[dict]:
-        search_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
-        params = {'db':'pubmed','term':tema,'retmax':n,'retmode':'json'}
-        r = self.session.get(search_url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
+        if isinstance(autores, str):
+            return [
+                a.strip()
+                for a in autores.split(";")
+                if a.strip()
+            ]
+
+        if not isinstance(autores, list):
             return []
-        ids = r.json().get('esearchresult',{}).get('idlist',[])
+
+        resultado = []
+
+        for autor in autores:
+
+            if isinstance(autor, str):
+                nombre = autor.strip()
+
+            elif isinstance(autor, dict):
+                nombre = (
+                    autor.get("name")
+                    or autor.get("display_name")
+                    or autor.get("given")
+                    or ""
+                )
+
+                nombre = str(nombre).strip()
+
+            else:
+                nombre = ""
+
+            if nombre and nombre not in resultado:
+                resultado.append(nombre)
+
+        return resultado
+
+
+    def _limpiar(self, valor: Any) -> str:
+
+        if valor is None:
+            return ""
+
+        if isinstance(valor, (list, dict)):
+            return str(valor)
+
+        texto = html.unescape(str(valor))
+
+        texto = re.sub(
+            r"<[^>]+>",
+            " ",
+            texto
+        )
+
+        texto = re.sub(
+            r"\s+",
+            " ",
+            texto
+        )
+
+        return texto.strip()
+
+
+    def _normalizar_titulo(self, titulo: str) -> str:
+
+        titulo = self._limpiar(titulo).lower()
+
+        titulo = re.sub(
+            r"[^\w\s]",
+            "",
+            titulo
+        )
+
+        return re.sub(r"\s+", " ", titulo).strip()
+
+
+    # =========================================================
+    # DEDUPLICACIÓN
+    # =========================================================
+
+    def _deduplicar(self, documentos: list[dict]) -> list[dict]:
+
+        unicos = {}
+        orden = []
+
+        for documento in documentos:
+
+            doi = documento.get("doi", "").lower().strip()
+
+            titulo = self._normalizar_titulo(
+                documento.get("titulo", "")
+            )
+
+            anio = documento.get("anio", "")
+
+            if doi:
+                clave = "doi:" + doi
+            else:
+                clave = f"titulo:{titulo}|anio:{anio}"
+
+            if clave not in unicos:
+
+                unicos[clave] = documento
+                orden.append(clave)
+
+            else:
+
+                existente = unicos[clave]
+
+                # Conservar todos los orígenes.
+                origenes = existente.get("origenes", [])
+
+                for origen in documento.get("origenes", []):
+
+                    if origen not in origenes:
+                        origenes.append(origen)
+
+                existente["origenes"] = origenes
+
+                # Completar metadatos faltantes.
+                campos = [
+                    "autores",
+                    "resumen",
+                    "doi",
+                    "url",
+                    "revista",
+                    "idioma",
+                ]
+
+                for campo in campos:
+
+                    if not existente.get(campo) and documento.get(campo):
+                        existente[campo] = documento[campo]
+
+                if not existente.get("autores_lista"):
+                    existente["autores_lista"] = documento.get(
+                        "autores_lista", []
+                    )
+
+        return [unicos[k] for k in orden]
+
+
+    # =========================================================
+    # PETICIONES HTTP
+    # =========================================================
+
+    def _get_json(self, url: str, params=None) -> dict:
+
+        respuesta = self.session.get(
+            url,
+            params=params,
+            timeout=self.timeout
+        )
+
+        respuesta.raise_for_status()
+
+        return respuesta.json()
+
+
+    def _get_xml(self, url: str, params=None) -> ET.Element:
+
+        respuesta = self.session.get(
+            url,
+            params=params,
+            timeout=self.timeout
+        )
+
+        respuesta.raise_for_status()
+
+        return ET.fromstring(respuesta.content)
+
+
+    # =========================================================
+    # 1. SEMANTIC SCHOLAR
+    # =========================================================
+
+    def _buscar_semantic_scholar(self, tema, limite):
+
+        data = self._get_json(
+            "https://api.semanticscholar.org/graph/v1/paper/search",
+            params={
+                "query": tema,
+                "limit": min(limite, 100),
+                "fields": (
+                    "title,authors,year,abstract,externalIds,"
+                    "url,publicationVenue,openAccessPdf"
+                ),
+            }
+        )
+
+        resultados = []
+
+        for p in data.get("data", []):
+
+            external = p.get("externalIds") or {}
+
+            venue = p.get("publicationVenue") or {}
+
+            pdf = p.get("openAccessPdf") or {}
+
+            resultados.append({
+                "titulo": p.get("title"),
+                "autores": p.get("authors", []),
+                "anio": p.get("year"),
+                "resumen": p.get("abstract"),
+                "doi": external.get("DOI", ""),
+                "url": p.get("url", ""),
+                "pdf_url": pdf.get("url", ""),
+                "revista": venue.get("name", ""),
+                "tipo_fuente": "indice_academico",
+                "es_academica": True,
+            })
+
+        return resultados
+
+
+    # =========================================================
+    # 2. OPENALEX
+    # =========================================================
+
+    def _buscar_openalex(self, tema, limite):
+
+        data = self._get_json(
+            "https://api.openalex.org/works",
+            params={
+                "search": tema,
+                "per-page": min(limite, 100),
+            }
+        )
+
+        resultados = []
+
+        for p in data.get("results", []):
+
+            autores = []
+
+            for a in p.get("authorships", []):
+
+                autor = a.get("author", {})
+
+                nombre = autor.get("display_name")
+
+                if nombre:
+                    autores.append(nombre)
+
+            abstract = self._reconstruir_abstract(
+                p.get("abstract_inverted_index")
+            )
+
+            primary = p.get("primary_location") or {}
+
+            source = primary.get("source") or {}
+
+            doi = p.get("doi") or ""
+
+            pdf = primary.get("pdf_url") or ""
+
+            resultados.append({
+                "titulo": p.get("title"),
+                "autores": autores,
+                "anio": p.get("publication_year"),
+                "resumen": abstract,
+                "doi": doi,
+                "url": p.get("id", ""),
+                "pdf_url": pdf,
+                "revista": source.get("display_name", ""),
+                "tipo_fuente": "indice_academico",
+                "es_academica": True,
+            })
+
+        return resultados
+
+
+    def _reconstruir_abstract(self, indice):
+
+        if not isinstance(indice, dict):
+            return ""
+
+        palabras = []
+
+        for palabra, posiciones in indice.items():
+
+            for posicion in posiciones:
+                palabras.append((posicion, palabra))
+
+        palabras.sort(key=lambda x: x[0])
+
+        return " ".join(
+            palabra for _, palabra in palabras
+        )
+
+
+    # =========================================================
+    # 3. CROSSREF
+    # =========================================================
+
+    def _buscar_crossref(self, tema, limite):
+
+        data = self._get_json(
+            "https://api.crossref.org/works",
+            params={
+                "query": tema,
+                "rows": min(limite, 100),
+            }
+        )
+
+        resultados = []
+
+        for p in data.get("message", {}).get("items", []):
+
+            autores = []
+
+            for a in p.get("author", []):
+
+                nombre = " ".join(
+                    x for x in [
+                        a.get("given", ""),
+                        a.get("family", "")
+                    ] if x
+                )
+
+                if nombre:
+                    autores.append(nombre)
+
+            titulo = (p.get("title") or [""])[0]
+
+            revista = (p.get("container-title") or [""])[0]
+
+            fecha = p.get("published-print") or p.get("published-online") or {}
+
+            partes = fecha.get("date-parts", [[]])
+
+            anio = partes[0][0] if partes and partes[0] else ""
+
+            resultados.append({
+                "titulo": titulo,
+                "autores": autores,
+                "anio": anio,
+                "resumen": p.get("abstract", ""),
+                "doi": p.get("DOI", ""),
+                "url": p.get("URL", ""),
+                "revista": revista,
+                "tipo_documento": p.get("type", "documento_academico"),
+                "tipo_fuente": "registro_bibliografico",
+                "es_academica": True,
+            })
+
+        return resultados
+
+
+    # =========================================================
+    # 4. PUBMED
+    # =========================================================
+
+    def _buscar_pubmed(self, tema, limite):
+
+        data = self._get_json(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+            params={
+                "db": "pubmed",
+                "term": tema,
+                "retmax": min(limite, 100),
+                "retmode": "json",
+            }
+        )
+
+        ids = data.get("esearchresult", {}).get("idlist", [])
+
         if not ids:
             return []
-        fetch_url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
-        params2 = {'db':'pubmed','id':','.join(ids),'retmode':'json'}
-        r2 = self.session.get(fetch_url, params=params2, timeout=self.timeout)
-        if r2.status_code != 200:
-            return []
-        uids = r2.json().get('result',{})
-        results = []
-        for uid in ids:
-            item = uids.get(uid, {})
-            if not item or uid == 'uids':
+
+        resumen = self._get_json(
+            "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+            params={
+                "db": "pubmed",
+                "id": ",".join(ids),
+                "retmode": "json",
+            }
+        )
+
+        resultados = []
+
+        datos = resumen.get("result", {})
+
+        for identificador in ids:
+
+            p = datos.get(identificador, {})
+
+            if not p:
                 continue
-            autores = ", ".join([a.get('name','') for a in item.get('authors',[])[:3]])
-            results.append({
-                'titulo':  item.get('title',''),
-                'autores': autores or 'Autor desconocido',
-                'anio':    item.get('pubdate','s.f.')[:4],
-                'resumen': '',
-                'doi':     item.get('elocationid','').replace('doi: ',''),
-                'url':     f"https://pubmed.ncbi.nlm.nih.gov/{uid}/",
-                'revista': item.get('source',''),
-                'fuente':  'PubMed',
-                'idioma':  'en',
+
+            autores = [
+                a.get("name", "")
+                for a in p.get("authors", [])
+                if a.get("name")
+            ]
+
+            doi = ""
+
+            for article_id in p.get("articleids", []):
+
+                if article_id.get("idtype") == "doi":
+                    doi = article_id.get("value", "")
+                    break
+
+            resultados.append({
+                "titulo": p.get("title"),
+                "autores": autores,
+                "anio": p.get("pubdate", ""),
+                "resumen": "",
+                "doi": doi,
+                "url": (
+                    "https://pubmed.ncbi.nlm.nih.gov/"
+                    + identificador
+                    + "/"
+                ),
+                "revista": p.get("fulljournalname", ""),
+                "tipo_fuente": "base_biomedica",
+                "es_academica": True,
             })
-        return results
 
-    # ── Europe PMC ────────────────────────────────────────────────────────────
-    def _europe_pmc(self, tema: str, n: int) -> list[dict]:
-        url = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
-        params = {'query': tema, 'pageSize': n, 'format': 'json', 'resultType': 'core'}
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
-            return []
-        items = r.json().get('resultList',{}).get('result',[])
-        results = []
-        for item in items:
-            results.append({
-                'titulo':  item.get('title',''),
-                'autores': item.get('authorString','') or 'Autor desconocido',
-                'anio':    str(item.get('pubYear','s.f.')),
-                'resumen': item.get('abstractText','')[:400],
-                'doi':     item.get('doi',''),
-                'url':     f"https://doi.org/{item.get('doi','')}" if item.get('doi') else '',
-                'revista': item.get('journalTitle',''),
-                'fuente':  'Europe PMC',
-                'idioma':  'en',
+        return resultados
+
+
+    # =========================================================
+    # 5. EUROPE PMC
+    # =========================================================
+
+    def _buscar_europe_pmc(self, tema, limite):
+
+        data = self._get_json(
+            "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+            params={
+                "query": tema,
+                "format": "json",
+                "pageSize": min(limite, 100),
+            }
+        )
+
+        resultados = []
+
+        for p in data.get("resultList", {}).get("result", []):
+
+            autores = []
+
+            if p.get("authorString"):
+                autores = [
+                    x.strip()
+                    for x in p["authorString"].split(",")
+                    if x.strip()
+                ]
+
+            resultados.append({
+                "titulo": p.get("title"),
+                "autores": autores,
+                "anio": p.get("pubYear"),
+                "resumen": p.get("abstractText", ""),
+                "doi": p.get("doi", ""),
+                "url": (
+                    "https://europepmc.org/article/MED/"
+                    + str(p.get("pmid"))
+                    if p.get("pmid")
+                    else ""
+                ),
+                "revista": p.get("journalTitle", ""),
+                "tipo_fuente": "base_biomedica",
+                "es_academica": True,
+                "texto_completo_disponible": (
+                    p.get("isOpenAccess") == "Y"
+                ),
             })
-        return results
 
-    # ── DOAJ ──────────────────────────────────────────────────────────────────
-    def _doaj(self, tema: str, n: int) -> list[dict]:
-        url = "https://doaj.org/api/search/articles/" + urllib.parse.quote(tema)
-        params = {'pageSize': n}
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
-            return []
-        items = r.json().get('results', [])
-        results = []
-        for item in items:
-            bib = item.get('bibjson', {})
-            doi_list = [i.get('id','') for i in bib.get('identifier',[]) if i.get('type')=='doi']
-            doi = doi_list[0] if doi_list else ''
-            lang = (bib.get('journal',{}).get('language') or ['en'])[0].lower()
-            results.append({
-                'titulo':  bib.get('title',''),
-                'autores': ", ".join([a.get('name','') for a in bib.get('author',[])[:3]]) or 'Autor desconocido',
-                'anio':    str(bib.get('year','s.f.')),
-                'resumen': bib.get('abstract','')[:400],
-                'doi':     doi,
-                'url':     f"https://doi.org/{doi}" if doi else '',
-                'revista': bib.get('journal',{}).get('title',''),
-                'fuente':  'DOAJ',
-                'idioma':  lang,
+        return resultados
+
+
+    # =========================================================
+    # 6. DOAJ
+    # =========================================================
+
+    def _buscar_doaj(self, tema, limite):
+
+        data = self._get_json(
+            "https://doaj.org/api/search/articles/" + quote(tema),
+            params={
+                "pageSize": min(limite, 100),
+            }
+        )
+
+        resultados = []
+
+        for registro in data.get("results", []):
+
+            bib = registro.get("bibjson", {})
+
+            autores = [
+                a.get("name", "")
+                for a in bib.get("author", [])
+                if a.get("name")
+            ]
+
+            enlaces = bib.get("link", [])
+
+            url = ""
+
+            for enlace in enlaces:
+
+                if enlace.get("type") == "fulltext":
+                    url = enlace.get("url", "")
+                    break
+
+            journal = bib.get("journal", {})
+
+            resultados.append({
+                "titulo": bib.get("title"),
+                "autores": autores,
+                "anio": bib.get("year"),
+                "resumen": bib.get("abstract", ""),
+                "doi": bib.get("identifier", [{}])[0].get("id", "")
+                if bib.get("identifier") else "",
+                "url": url,
+                "pdf_url": url,
+                "revista": journal.get("title", ""),
+                "tipo_fuente": "indice_revistas_acceso_abierto",
+                "es_academica": True,
             })
-        return results
 
-    # ── arXiv ─────────────────────────────────────────────────────────────────
-    def _arxiv(self, tema: str, n: int) -> list[dict]:
-        url = "http://export.arxiv.org/api/query"
-        params = {
-            'search_query': f'all:{urllib.parse.quote(tema)}',
-            'start': 0, 'max_results': n
+        return resultados
+
+
+    # =========================================================
+    # 7. ARXIV
+    # =========================================================
+
+    def _buscar_arxiv(self, tema, limite):
+
+        root = self._get_xml(
+            "https://export.arxiv.org/api/query",
+            params={
+                "search_query": f"all:{tema}",
+                "start": 0,
+                "max_results": min(limite, 100),
+            }
+        )
+
+        ns = {
+            "atom": "http://www.w3.org/2005/Atom",
         }
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
-            return []
-        import xml.etree.ElementTree as ET
-        ns = {'atom': 'http://www.w3.org/2005/Atom'}
-        root = ET.fromstring(r.text)
-        results = []
-        for entry in root.findall('atom:entry', ns):
-            titulo  = (entry.find('atom:title', ns) or ET.Element('')).text or ''
-            resumen = (entry.find('atom:summary', ns) or ET.Element('')).text or ''
-            pub = entry.find('atom:published', ns)
-            anio = pub.text[:4] if pub is not None and pub.text else 's.f.'
-            autores = ", ".join([
-                (a.find('atom:name', ns) or ET.Element('')).text or ''
-                for a in entry.findall('atom:author', ns)[:3]
-            ])
-            link = next((lnk.get('href','') for lnk in entry.findall('atom:link', ns)
-                         if lnk.get('type') == 'text/html'), '')
-            results.append({
-                'titulo':  titulo.replace('\n',' ').strip(),
-                'autores': autores or 'Autor desconocido',
-                'anio':    anio,
-                'resumen': resumen[:400],
-                'doi':     '',
-                'url':     link,
-                'revista': f'arXiv:{link.split("/")[-1]}' if link else 'arXiv',
-                'fuente':  'arXiv',
-                'idioma':  'en',
-            })
-        return results
 
-    # ── SciELO ────────────────────────────────────────────────────────────────
-    def _scielo(self, tema: str, n: int) -> list[dict]:
-        url = "https://api.openalex.org/works"
-        params = {
-            'search': tema,
-            'filter': 'primary_location.source.host_organization:I4210139997',
-            'per-page': n,
-            'select': 'title,authorships,publication_year,doi,primary_location,language'
-        }
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        results = []
-        if r.status_code == 200:
-            for item in r.json().get('results', []):
-                autores = ", ".join([
-                    a.get('author',{}).get('display_name','')
-                    for a in item.get('authorships',[])[:3]
-                ])
-                doi = item.get('doi','').replace('https://doi.org/','')
-                loc = item.get('primary_location') or {}
-                revista = (loc.get('source') or {}).get('display_name','')
-                results.append({
-                    'titulo':  item.get('title',''),
-                    'autores': autores or 'Autor desconocido',
-                    'anio':    str(item.get('publication_year','s.f.')),
-                    'resumen': '',
-                    'doi':     doi,
-                    'url':     item.get('doi',''),
-                    'revista': revista,
-                    'fuente':  'SciELO',
-                    'idioma':  item.get('language','es') or 'es',
-                })
-        return results
+        resultados = []
 
-    # ── Open Library ──────────────────────────────────────────────────────────
-    def _open_library(self, tema: str, n: int) -> list[dict]:
-        url = "https://openlibrary.org/search.json"
-        params = {'q': tema, 'limit': n, 'fields': 'title,author_name,first_publish_year,subject,first_sentence'}
-        r = self.session.get(url, params=params, timeout=self.timeout)
-        if r.status_code != 200:
-            return []
-        results = []
-        for item in r.json().get('docs', []):
-            autores = ", ".join((item.get('author_name') or [])[:3])
-            # Obtener primera oración como resumen si existe
-            primera = item.get('first_sentence', {})
-            resumen = primera.get('value', '') if isinstance(primera, dict) else str(primera)
-            if not resumen:
-                resumen = f"Libro sobre: {', '.join((item.get('subject') or [])[:4])}"
-            results.append({
-                'titulo':  item.get('title',''),
-                'autores': autores or 'Autor desconocido',
-                'anio':    str(item.get('first_publish_year','s.f.')),
-                'resumen': resumen[:400],
-                'doi':     '',
-                'url':     f"https://openlibrary.org/search?q={urllib.parse.quote(item.get('title',''))}",
-                'revista': '',
-                'fuente':  'Open Library',
-                'idioma':  'en',
-            })
-        return results
+        for entry in root.findall("atom:entry", ns):
 
-    # ── CORE.ac.uk ────────────────────────────────────────────────────────────
-    def _core(self, tema: str, n: int) -> list[dict]:
-        """
-        CORE agrega millones de artículos open access con texto completo.
-        API pública sin key para búsquedas básicas.
-        """
-        url = "https://api.core.ac.uk/v3/search/works"
-        params = {
-            'q':        tema,
-            'limit':    n,
-            'fields':   'title,authors,yearPublished,abstract,doi,downloadUrl,publisher,language',
-        }
-        try:
-            r = self.session.get(url, params=params, timeout=self.timeout)
-            if r.status_code != 200:
-                return []
-            items = r.json().get('results', [])
-            results = []
-            for item in items:
-                autores_raw = item.get('authors') or []
-                if autores_raw and isinstance(autores_raw[0], dict):
-                    autores = ", ".join([a.get('name','') for a in autores_raw[:3]])
-                else:
-                    autores = ", ".join([str(a) for a in autores_raw[:3]])
-                doi      = item.get('doi','') or ''
-                url_pdf  = item.get('downloadUrl','') or ''
-                idioma   = (item.get('language') or {}).get('code','en') if isinstance(item.get('language'), dict) else 'en'
-                results.append({
-                    'titulo':  item.get('title',''),
-                    'autores': autores or 'Autor desconocido',
-                    'anio':    str(item.get('yearPublished','s.f.')),
-                    'resumen': (item.get('abstract') or '')[:400],
-                    'doi':     doi,
-                    'url':     url_pdf or (f"https://doi.org/{doi}" if doi else ''),
-                    'revista': item.get('publisher',''),
-                    'fuente':  'CORE.ac.uk',
-                    'idioma':  idioma,
-                })
-            return results
-        except Exception:
-            return []
+            titulo_el = entry.find("atom:title", ns)
+            resumen_el = entry.find("atom:summary", ns)
 
-    # ── BASE (Bielefeld Academic Search Engine) ───────────────────────────────
-    def _base(self, tema: str, n: int) -> list[dict]:
-        """
-        BASE indexa más de 350 millones de documentos académicos open access.
-        Usa su API OAI-PMH / REST pública.
-        """
-        url = "https://api.base-search.net/cgi-bin/BaseHttpSearchInterface.fcgi"
-        params = {
-            'func':    'PerformSearch',
-            'query':   f'dcterms.subject:{tema} OR dcterms.title:{tema}',
-            'hits':    n,
-            'offset':  0,
-            'format':  'json',
-        }
-        try:
-            r = self.session.get(url, params=params, timeout=self.timeout)
-            if r.status_code != 200:
-                return []
-            docs = r.json().get('response', {}).get('docs', [])
-            results = []
-            for doc in docs:
-                titulo  = doc.get('dctitle','') or ''
-                if isinstance(titulo, list):
-                    titulo = titulo[0] if titulo else ''
-                autores_raw = doc.get('dccreator','') or ''
-                if isinstance(autores_raw, list):
-                    autores = ", ".join(autores_raw[:3])
-                else:
-                    autores = str(autores_raw)
-                anio_raw = doc.get('dcyear','') or doc.get('dcdateyear','') or 's.f.'
-                if isinstance(anio_raw, list):
-                    anio_raw = anio_raw[0] if anio_raw else 's.f.'
-                resumen_raw = doc.get('dcdescription','') or ''
-                if isinstance(resumen_raw, list):
-                    resumen_raw = ' '.join(resumen_raw)
-                url_doc = doc.get('dclink','') or ''
-                if isinstance(url_doc, list):
-                    url_doc = url_doc[0] if url_doc else ''
-                idioma_raw = doc.get('dclanguage','en') or 'en'
-                if isinstance(idioma_raw, list):
-                    idioma_raw = idioma_raw[0] if idioma_raw else 'en'
-                results.append({
-                    'titulo':  titulo,
-                    'autores': autores or 'Autor desconocido',
-                    'anio':    str(anio_raw),
-                    'resumen': _strip_html(resumen_raw)[:400],
-                    'doi':     doc.get('dcidentifier','') or '',
-                    'url':     url_doc,
-                    'revista': doc.get('dcpublisher','') or '',
-                    'fuente':  'BASE',
-                    'idioma':  idioma_raw[:2].lower(),
-                })
-            return results
-        except Exception:
-            return []
-
-    # ── Web General (DuckDuckGo instant answers + búsqueda libre) ────────────
-    def _web_general(self, tema: str, n: int) -> list[dict]:
-        """
-        Búsqueda web general usando la API pública de DuckDuckGo
-        para obtener contenido adicional relevante al tema.
-        """
-        url = "https://api.duckduckgo.com/"
-        params = {
-            'q':              tema + ' academic research',
-            'format':         'json',
-            'no_html':        1,
-            'skip_disambig':  1,
-        }
-        try:
-            r = self.session.get(url, params=params, timeout=self.timeout)
-            if r.status_code != 200:
-                return []
-            data = r.json()
-            results = []
-
-            # Abstract principal
-            abstract = data.get('Abstract','')
-            abstract_url = data.get('AbstractURL','')
-            abstract_src = data.get('AbstractSource','')
-            if abstract and len(abstract) > 50:
-                results.append({
-                    'titulo':  data.get('Heading', tema),
-                    'autores': abstract_src or 'Web',
-                    'anio':    's.f.',
-                    'resumen': abstract[:400],
-                    'doi':     '',
-                    'url':     abstract_url,
-                    'revista': abstract_src,
-                    'fuente':  'Web (DuckDuckGo)',
-                    'idioma':  'en',
-                })
-
-            # Resultados relacionados
-            for item in data.get('RelatedTopics', [])[:n]:
-                if not isinstance(item, dict):
-                    continue
-                texto = item.get('Text','')
-                link  = item.get('FirstURL','')
-                if texto and len(texto) > 30:
-                    results.append({
-                        'titulo':  texto[:80],
-                        'autores': 'Web',
-                        'anio':    's.f.',
-                        'resumen': texto[:400],
-                        'doi':     '',
-                        'url':     link,
-                        'revista': 'Web',
-                        'fuente':  'Web (DuckDuckGo)',
-                        'idioma':  'en',
-                    })
-            return results[:n]
-        except Exception:
-            return []
-
-
-    # ── Wikipedia (ES, EN, PT) ────────────────────────────────────────────────
-    def _wikipedia(self, tema: str, n: int, lang: str) -> list[dict]:
-        """
-        Extrae de Wikipedia:
-        1. Resumen y secciones del artículo principal
-        2. Referencias externas reales (citables en APA 7)
-        3. Enlaces externos como fuentes adicionales
-
-        El contenido se usa como CONTEXTO para el LLM — no como referencia directa.
-        Las referencias que extrae SÍ son citables académicamente.
-        """
-        base_url = f"https://{lang}.wikipedia.org/api/rest_v1"
-        results  = []
-
-        # ── Buscar artículo más relevante ─────────────────────────────────────
-        search_url = f"https://{lang}.wikipedia.org/w/api.php"
-        params_search = {
-            'action':   'query',
-            'list':     'search',
-            'srsearch': tema,
-            'srlimit':  3,
-            'format':   'json',
-        }
-        try:
-            rs = self.session.get(search_url, params=params_search, timeout=self.timeout)
-            if rs.status_code != 200:
-                return []
-            hits = rs.json().get('query', {}).get('search', [])
-            if not hits:
-                return []
-            titulo_wiki = hits[0].get('title', '')
-        except Exception:
-            return []
-
-        # ── Obtener resumen y secciones ───────────────────────────────────────
-        try:
-            r_summary = self.session.get(
-                f"{base_url}/page/summary/{urllib.parse.quote(titulo_wiki)}",
-                timeout=self.timeout
+            titulo = (
+                titulo_el.text
+                if titulo_el is not None
+                else ""
             )
-            if r_summary.status_code == 200:
-                data = r_summary.json()
-                resumen = data.get('extract', '')[:600]
-                url_wiki = data.get('content_urls', {}).get('desktop', {}).get('page', '')
-                results.append({
-                    'titulo':  f"[Wikipedia {lang.upper()}] {titulo_wiki}",
-                    'autores': f'Wikipedia {lang.upper()} contributors',
-                    'anio':    's.f.',
-                    'resumen': resumen,
-                    'doi':     '',
-                    'url':     url_wiki,
-                    'revista': f'Wikipedia {lang.upper()}',
-                    'fuente':  f'Wikipedia {lang.upper()}',
-                    'idioma':  lang,
-                    'es_wikipedia': True,   # marcador — no usar como ref directa
-                    'contenido_completo': resumen,
-                })
-        except Exception:
-            pass
 
-        # ── Obtener secciones con contenido ───────────────────────────────────
-        try:
-            params_sections = {
-                'action':  'parse',
-                'page':    titulo_wiki,
-                'prop':    'sections|text',
-                'format':  'json',
+            resumen = (
+                resumen_el.text
+                if resumen_el is not None
+                else ""
+            )
+
+            autores = []
+
+            for a in entry.findall("atom:author", ns):
+
+                nombre_el = a.find("atom:name", ns)
+
+                if nombre_el is not None and nombre_el.text:
+                    autores.append(nombre_el.text)
+
+            url = ""
+
+            for link in entry.findall("atom:link", ns):
+
+                if link.get("type") == "application/pdf":
+                    url = link.get("href", "")
+                    break
+
+            if not url:
+
+                id_el = entry.find("atom:id", ns)
+
+                if id_el is not None:
+                    url = id_el.text or ""
+
+            fecha_el = entry.find("atom:published", ns)
+
+            anio = (
+                fecha_el.text[:4]
+                if fecha_el is not None and fecha_el.text
+                else ""
+            )
+
+            resultados.append({
+                "titulo": titulo,
+                "autores": autores,
+                "anio": anio,
+                "resumen": resumen,
+                "doi": "",
+                "url": url,
+                "pdf_url": url,
+                "revista": "arXiv",
+                "tipo_documento": "preprint",
+                "tipo_fuente": "repositorio_preprints",
+                "es_academica": True,
+            })
+
+        return resultados
+
+
+    # =========================================================
+    # 8. CORE
+    # =========================================================
+
+    def _buscar_core(self, tema, limite):
+
+        data = self._get_json(
+            "https://api.core.ac.uk/v3/search/works",
+            params={
+                "q": tema,
+                "limit": min(limite, 100),
             }
-            r_sec = self.session.get(search_url, params=params_sections, timeout=self.timeout)
-            if r_sec.status_code == 200:
-                html = r_sec.json().get('parse', {}).get('text', {}).get('*', '')
-                # Extraer texto limpio de las primeras secciones
-                texto_limpio = _strip_html(html)
-                # Tomar primeros 1500 caracteres de contenido útil
-                parrafos = [p.strip() for p in texto_limpio.split('\n') if len(p.strip()) > 80]
-                contenido = ' '.join(parrafos[:8])[:1500]
-                if contenido and results:
-                    results[0]['contenido_completo'] = contenido
-        except Exception:
-            pass
+        )
 
-        # ── Extraer referencias reales de Wikipedia ───────────────────────────
-        try:
-            params_refs = {
-                'action':   'query',
-                'titles':   titulo_wiki,
-                'prop':     'extlinks',
-                'ellimit':  20,
-                'format':   'json',
+        resultados = []
+
+        for p in data.get("results", []):
+
+            autores = []
+
+            for a in p.get("authors", []):
+
+                if isinstance(a, dict):
+                    nombre = a.get("name", "")
+                else:
+                    nombre = str(a)
+
+                if nombre:
+                    autores.append(nombre)
+
+            resultados.append({
+                "titulo": p.get("title"),
+                "autores": autores,
+                "anio": p.get("yearPublished"),
+                "resumen": p.get("abstract", ""),
+                "doi": p.get("doi", ""),
+                "url": p.get("downloadUrl") or p.get("sourceFulltextUrls", [""])[0],
+                "revista": p.get("publisher", ""),
+                "tipo_fuente": "agregador_repositorios",
+                "es_academica": True,
+            })
+
+        return resultados
+
+
+    # =========================================================
+    # 9. BASE
+    # =========================================================
+
+    def _buscar_base(self, tema, limite):
+
+        # BASE puede restringir el acceso a su API.
+        # Los errores se registran en ultimo_informe.
+
+        data = self._get_json(
+            "https://api.base-search.net/cgi-bin/BaseHttpSearchInterface.fcgi",
+            params={
+                "func": "PerformSearch",
+                "query": tema,
+                "format": "json",
+                "hits": min(limite, 100),
             }
-            r_refs = self.session.get(search_url, params=params_refs, timeout=self.timeout)
-            if r_refs.status_code == 200:
-                pages = r_refs.json().get('query', {}).get('pages', {})
-                for page in pages.values():
-                    for link in (page.get('extlinks') or [])[:n]:
-                        url_ext = link.get('*', '') or link.get('url', '')
-                        if url_ext and _es_fuente_academica(url_ext):
-                            results.append({
-                                'titulo':  f"Referencia externa: {url_ext[:80]}",
-                                'autores': 'Autor desconocido',
-                                'anio':    's.f.',
-                                'resumen': f'Fuente referenciada en Wikipedia ({lang}) para el tema: {tema}',
-                                'doi':     '',
-                                'url':     url_ext,
-                                'revista': _dominio(url_ext),
-                                'fuente':  f'Wikipedia {lang.upper()} (refs)',
-                                'idioma':  lang,
-                            })
-        except Exception:
-            pass
+        )
 
-        return results[:n]
+        resultados = []
 
-    def _wikipedia_es(self, tema: str, n: int) -> list[dict]:
-        return self._wikipedia(tema, n, 'es')
+        documentos = data.get("response", {}).get("docs", [])
 
-    def _wikipedia_en(self, tema: str, n: int) -> list[dict]:
-        return self._wikipedia(tema, n, 'en')
+        for p in documentos:
 
-    def _wikipedia_pt(self, tema: str, n: int) -> list[dict]:
-        return self._wikipedia(tema, n, 'pt')
+            identificadores = p.get("dcidentifier", [])
+
+            if isinstance(identificadores, str):
+                identificadores = [identificadores]
+
+            doi = ""
+
+            for identificador in identificadores:
+
+                if "doi.org/" in identificador.lower():
+                    doi = identificador
+                    break
+
+                if identificador.lower().startswith("10."):
+                    doi = identificador
+                    break
+
+            autores = p.get("dccreator", [])
+
+            if isinstance(autores, str):
+                autores = [autores]
+
+            resultados.append({
+                "titulo": p.get("dctitle", ""),
+                "autores": autores,
+                "anio": p.get("dcyear", ""),
+                "resumen": p.get("dcdescription", ""),
+                "doi": doi,
+                "url": p.get("dclink", ""),
+                "revista": p.get("dcsource", ""),
+                "tipo_fuente": "agregador_repositorios",
+                "es_academica": True,
+            })
+
+        return resultados
 
 
-# ── Helpers ────────────────────────────────────────────────────────────────────
-def _reconstruct_abstract(aii: dict) -> str:
-    if not aii:
-        return ''
-    try:
-        max_pos = max(pos for positions in aii.values() for pos in positions)
-        words = [''] * (max_pos + 1)
-        for word, positions in aii.items():
-            for pos in positions:
-                words[pos] = word
-        return ' '.join(words)
-    except Exception:
-        return ''
+    # =========================================================
+    # 10. OPEN LIBRARY
+    # =========================================================
 
-def _strip_html(text: str) -> str:
-    return re.sub(r'<[^>]+>', '', text or '')
+    def _buscar_open_library(self, tema, limite):
 
-def _es_fuente_academica(url: str) -> bool:
-    """Filtra solo URLs de fuentes académicas y confiables."""
-    dominios_validos = [
-        'doi.org', 'pubmed', 'ncbi.nlm.nih.gov', 'scholar.google',
-        'jstor.org', 'scielo', 'redalyc.org', 'dialnet.unirioja.es',
-        'researchgate.net', 'academia.edu', 'springer.com', 'elsevier.com',
-        'wiley.com', 'tandfonline.com', 'sagepub.com', 'nature.com',
-        'science.org', 'plos.org', 'frontiersin.org', 'mdpi.com',
-        'arxiv.org', 'ssrn.com', 'core.ac.uk', 'base-search.net',
-        'openlibrary.org', 'worldcat.org', 'books.google', 'handle.net',
-        '.edu', '.ac.', 'repository', 'repositorio', 'biblioteca',
-    ]
-    url_lower = url.lower()
-    return any(d in url_lower for d in dominios_validos)
+        data = self._get_json(
+            "https://openlibrary.org/search.json",
+            params={
+                "q": tema,
+                "limit": min(limite, 100),
+            }
+        )
 
-def _dominio(url: str) -> str:
-    """Extrae el dominio limpio de una URL."""
-    try:
-        parsed = urllib.parse.urlparse(url)
-        return parsed.netloc.replace('www.', '')
-    except Exception:
-        return url[:40]
+        resultados = []
+
+        for p in data.get("docs", []):
+
+            autores = p.get("author_name", [])
+
+            anio = p.get("first_publish_year", "")
+
+            key = p.get("key", "")
+
+            resultados.append({
+                "titulo": p.get("title"),
+                "autores": autores,
+                "anio": anio,
+                "resumen": "",
+                "doi": "",
+                "url": (
+                    "https://openlibrary.org" + key
+                    if key
+                    else ""
+                ),
+                "revista": "",
+                "tipo_documento": "libro",
+                "tipo_fuente": "catalogo_bibliografico",
+                "es_academica": False,
+            })
+
+        return resultados
+
+
+    # =========================================================
+    # 11. DUCKDUCKGO
+    # =========================================================
+
+    def _buscar_duckduckgo(self, tema, limite):
+
+        data = self._get_json(
+            "https://api.duckduckgo.com/",
+            params={
+                "q": tema,
+                "format": "json",
+                "no_html": 1,
+                "skip_disambig": 1,
+            }
+        )
+
+        resultados = []
+
+        abstract = data.get("AbstractText", "")
+
+        if abstract:
+
+            resultados.append({
+                "titulo": data.get("Heading") or tema,
+                "autores": [],
+                "anio": "",
+                "resumen": abstract,
+                "doi": "",
+                "url": data.get("AbstractURL", ""),
+                "revista": "",
+                "tipo_documento": "contexto_web",
+                "tipo_fuente": "web_general",
+                "es_academica": False,
+                "es_contexto": True,
+            })
+
+        return resultados[:limite]
+
+
+    # =========================================================
+    # 12-14. WIKIPEDIA: CONTEXTO, NO REFERENCIA ACADÉMICA
+    # =========================================================
+
+    def _buscar_wikipedia_es(self, tema, limite):
+        return self._buscar_wikipedia(
+            tema,
+            limite,
+            "es"
+        )
+
+
+    def _buscar_wikipedia_en(self, tema, limite):
+        return self._buscar_wikipedia(
+            tema,
+            limite,
+            "en"
+        )
+
+
+    def _buscar_wikipedia_pt(self, tema, limite):
+        return self._buscar_wikipedia(
+            tema,
+            limite,
+            "pt"
+        )
+
+
+    def _buscar_wikipedia(self, tema, limite, idioma):
+
+        data = self._get_json(
+            f"https://{idioma}.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": tema,
+                "gsrlimit": min(limite, 10),
+                "prop": "extracts|info",
+                "exintro": 1,
+                "explaintext": 1,
+                "inprop": "url",
+                "format": "json",
+            }
+        )
+
+        paginas = data.get("query", {}).get("pages", {})
+
+        resultados = []
+
+        for p in paginas.values():
+
+            resultados.append({
+                "titulo": p.get("title"),
+                "autores": [],
+                "anio": "",
+                "resumen": p.get("extract", ""),
+                "doi": "",
+                "url": p.get("fullurl", ""),
+                "revista": "Wikipedia",
+                "idioma": idioma,
+                "tipo_documento": "contexto_enciclopedico",
+                "tipo_fuente": "enciclopedia",
+                "es_academica": False,
+                "es_contexto": True,
+            })
+
+        return resultados
+
+
+    # =========================================================
+    # CIERRE
+    # =========================================================
+
+    def cerrar(self):
+
+        if self.session:
+            self.session.close()
