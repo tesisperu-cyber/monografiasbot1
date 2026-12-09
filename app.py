@@ -2,7 +2,10 @@
 """
 MonografiasBot1 — Interfaz Streamlit
 =====================================
-Ejecutar: streamlit run app.py
+Versión FREE + anuncio de versión PRO
+
+Ejecutar:
+streamlit run app.py
 """
 
 import streamlit as st
@@ -10,7 +13,7 @@ import os
 import tempfile
 from datetime import date
 
-# ── Configuración de página ───────────────────────────────────────────────────
+# ── Configuración ─────────────────────────────────────────────────────────────
 
 st.set_page_config(
     page_title="MonografiasBot1",
@@ -18,7 +21,7 @@ st.set_page_config(
     layout="centered"
 )
 
-# ── Estilos e interfaz ────────────────────────────────────────────────────────
+# ── Diseño visual ─────────────────────────────────────────────────────────────
 
 st.markdown("""
 <style>
@@ -43,7 +46,7 @@ header[data-testid="stHeader"] {
 
 .stButton > button,
 .stFormSubmitButton > button {
-    background: linear-gradient(135deg, #7c6aff, #ff6a9a);
+    background: linear-gradient(135deg,#7c6aff,#ff6a9a);
     color: white;
     border: none;
     border-radius: 10px;
@@ -59,7 +62,7 @@ header[data-testid="stHeader"] {
 }
 
 .stDownloadButton > button {
-    background: linear-gradient(135deg, #22c55e, #16a34a);
+    background: linear-gradient(135deg,#22c55e,#16a34a);
     color: white;
     border: none;
     border-radius: 10px;
@@ -76,20 +79,68 @@ header[data-testid="stHeader"] {
   <p style="color:#7878a0;font-family:monospace;font-size:12px;margin-top:6px;">
     Multi-Agente IA · Groq + LLaMA · 10 Bases de Datos Académicas
   </p>
+  <p style="color:#22c55e;font-weight:700;font-size:13px;">
+    VERSIÓN GRATUITA · FREE
+  </p>
 </div>
 """, unsafe_allow_html=True)
 
-# ── Session state ─────────────────────────────────────────────────────────────
+# ── Anuncio de versión PRO ────────────────────────────────────────────────────
+
+st.markdown("---")
+
+st.markdown("""
+<div style="
+    background:linear-gradient(135deg,#19152c,#21162a);
+    border:1px solid #7c6aff;
+    border-radius:14px;
+    padding:20px;
+    text-align:center;
+">
+    <h3 style="color:#e8e8f0;margin-top:0;">
+        🚀 MonografiasBot1 PRO
+    </h3>
+    <p style="color:#c5bddf;font-size:14px;">
+        Estamos preparando una versión profesional con nuevas
+        funcionalidades y herramientas avanzadas para la
+        investigación académica.
+    </p>
+    <span style="
+        display:inline-block;
+        background:#7c6aff;
+        color:white;
+        padding:7px 18px;
+        border-radius:8px;
+        font-weight:bold;
+        font-size:13px;
+    ">
+        PRÓXIMAMENTE
+    </span>
+</div>
+""", unsafe_allow_html=True)
+
+st.markdown("")
+
+if st.button("⭐ Conocer MonografiasBot1 PRO", use_container_width=True):
+    st.info(
+        "MonografiasBot1 PRO estará disponible próximamente "
+        "en PYBOT Store. ¡Gracias por tu interés!"
+    )
+
+st.markdown("---")
+
+# ── Estado de sesión ─────────────────────────────────────────────────────────
 
 if "resultado" not in st.session_state:
     st.session_state.resultado = None
 
-# ── Formulario ────────────────────────────────────────────────────────────────
+# ── Formulario FREE ───────────────────────────────────────────────────────────
+
+st.markdown("### 📝 Genera tu monografía")
 
 with st.form("formulario"):
 
-    st.markdown("### 🔑 API Key de Groq")
-    st.caption("Obtén tu clave en https://console.groq.com")
+    st.markdown("#### 🔑 API Key de Groq")
 
     api_key = st.text_input(
         "API Key",
@@ -97,8 +148,10 @@ with st.form("formulario"):
         placeholder="gsk_..."
     )
 
+    st.caption("Obtén tu clave en https://console.groq.com")
+
     st.markdown("---")
-    st.markdown("### 📝 Datos de la Monografía")
+    st.markdown("### Datos de la Monografía")
 
     tema = st.text_input(
         "📌 Tema",
@@ -143,11 +196,9 @@ with st.form("formulario"):
         use_container_width=True
     )
 
-# ── Generación ────────────────────────────────────────────────────────────────
+# ── Generación de la monografía ───────────────────────────────────────────────
 
 if submitted:
-
-    # Validaciones
 
     if not api_key.strip():
         st.error("⚠️ Ingresa tu API Key de Groq.")
@@ -175,8 +226,6 @@ if submitted:
 
     st.markdown("---")
     st.markdown("### ⚙️ Agentes trabajando...")
-
-    # Contenedor de progreso
 
     barra = st.progress(0, text="Iniciando...")
     log_box = st.empty()
@@ -242,7 +291,7 @@ if submitted:
         st.error(f"❌ Error durante la generación: {str(e)}")
         st.stop()
 
-# ── Resultados y descarga ─────────────────────────────────────────────────────
+# ── Resultados y descargas ────────────────────────────────────────────────────
 
 if st.session_state.resultado:
 
@@ -255,6 +304,7 @@ if st.session_state.resultado:
     contexto = r["contexto"]
 
     st.markdown("---")
+
     st.success(
         f"✅ Monografía generada — {fuentes} fuentes académicas consultadas"
     )
@@ -282,7 +332,7 @@ if st.session_state.resultado:
             use_container_width=True
         )
 
-    # ── Descarga DOCX ─────────────────────────────────────────────────────────
+    # ── Descarga Word ─────────────────────────────────────────────────────────
 
     with col_b:
 
@@ -342,3 +392,13 @@ if st.session_state.resultado:
             label_visibility="collapsed"
         )
 
+# ── Pie de página ─────────────────────────────────────────────────────────────
+
+st.markdown("---")
+
+st.markdown("""
+<div style="text-align:center;color:#7878a0;font-size:12px;padding:10px;">
+    Desarrollado por <b style="color:#a99aff;">PYBOT</b><br>
+    Inteligencia humana + agentes inteligentes
+</div>
+""", unsafe_allow_html=True)
