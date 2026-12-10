@@ -13,7 +13,7 @@ from agents.introduccion   import AgenteIntroduccion
 from agents.desarrollo     import AgenteDesarrollo
 from agents.conclusiones   import AgenteConclusiones
 from agents.referencias    import AgenteReferencias
-from research.buscador          import BuscadorAcademico
+from buscador import BuscadorAcademico
 from research.webs_especializadas import BuscadorEspecializado
 from utils.formatter       import formatear_monografia
 from utils.docx_generator  import generar_docx

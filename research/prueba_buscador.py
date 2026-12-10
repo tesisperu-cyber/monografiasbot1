@@ -2,7 +2,7 @@
 import streamlit as st
 import pandas as pd
 
-from research.buscador import BuscadorAcademico
+from buscador import BuscadorAcademico
 
 st.set_page_config(
     page_title="Prueba del buscador V2",
