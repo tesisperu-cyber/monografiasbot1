@@ -12,8 +12,6 @@ import streamlit as st
 import pandas as pd
 import traceback
 
-from research.buscador import BuscadorAcademico
-
 
 # ============================================================
 # CONFIGURACIÓN
