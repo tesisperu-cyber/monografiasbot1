@@ -3,21 +3,17 @@
 MonografiasBot1 V2.1 — Buscador académico
 ==========================================
 
-Objetivos:
-- Recuperar documentos de distintas fuentes.
-- Normalizar metadatos.
-- Estimar pertinencia temática de forma explicable.
-- Separar fuentes académicas de fuentes de contexto.
-- Deduplicar por DOI y, en su defecto, por título y año.
-- Registrar errores y estados de consulta.
-- No confundir recuperación, pertinencia y verificación científica.
+- Recuperación de documentos en múltiples fuentes.
+- Normalización de metadatos.
+- Estimación de pertinencia temática.
+- Separación de fuentes académicas y de contexto.
+- Deduplicación por DOI o título y año.
+- Registro de errores por fuente.
+- Compatibilidad con versiones anteriores.
 
-Compatibilidad:
-- Clase: BuscadorAcademico
-- Método: buscar(tema, max_resultados=50)
-- Campo autores: string
-- Campo autores_lista: lista
-- Se conservan las claves utilizadas por versiones anteriores.
+IMPORTANTE:
+La recuperación de un registro no significa que esté
+verificado bibliográficamente ni que sea científicamente pertinente.
 """
 
 import re
@@ -27,7 +23,6 @@ import logging
 import xml.etree.ElementTree as ET
 
 from collections import Counter
-from urllib.parse import quote
 
 import requests
 
@@ -38,44 +33,25 @@ logger = logging.getLogger(__name__)
 class BuscadorAcademico:
 
     def __init__(self, timeout=15):
+
         self.timeout = timeout
 
         self.session = requests.Session()
         self.session.headers.update({
-            "User-Agent": (
-                "MonografiasBot1/2.1 "
-                "(academic-documentary-research)"
-            ),
+            "User-Agent": "MonografiasBot1/2.1",
             "Accept": "application/json, application/xml, text/html",
         })
 
         self.ultimo_informe = {}
         self.resultados_recuperados = []
 
-        self.fuentes = [
-            "Semantic Scholar",
-            "OpenAlex",
-            "Crossref",
-            "PubMed",
-            "Europe PMC",
-            "DOAJ",
-            "arXiv",
-            "CORE",
-            "BASE",
-            "Open Library",
-            "DuckDuckGo",
-            "Wikipedia ES",
-            "Wikipedia EN",
-            "Wikipedia PT",
-        ]
-
         self._errores = {}
         self._consultadas = {}
         self._conteo_fuentes = Counter()
 
-    # =========================================================
+    # ======================================================
     # MÉTODO PRINCIPAL
-    # =========================================================
+    # ======================================================
 
     def buscar(self, tema, max_resultados=50):
 
@@ -85,9 +61,10 @@ class BuscadorAcademico:
             self.ultimo_informe = {
                 "tema": "",
                 "estado": "consulta_vacia",
+                "total_recuperado": 0,
                 "total_recuperados": 0,
-                "resultados_academicos": 0,
-                "resultados_contexto": 0,
+                "total_final": 0,
+                "fuentes_consultadas": 0,
                 "fuentes": {},
                 "errores": {},
             }
@@ -122,24 +99,18 @@ class BuscadorAcademico:
             ("Wikipedia PT", self._buscar_wikipedia_pt),
         ]
 
-        # Las fuentes se consultan de manera independiente.
-        # Un error de una fuente no detiene las demás.
         for nombre, funcion in conectores:
             self._ejecutar_fuente(
-                nombre,
-                funcion,
-                tema,
-                recuperados
+                nombre, funcion, tema, recuperados
             )
 
-        # BASE se mantiene registrado, pero no se fuerza
-        # una consulta mediante scraping no documentado.
+        # BASE no se consulta mediante scraping inestable.
         self._consultadas["BASE"] = {
             "estado": "no_consultada",
             "resultados": 0,
             "detalle": (
-                "No se ejecutó: no se utiliza un endpoint "
-                "público estable en esta versión."
+                "No se utiliza un endpoint público estable "
+                "en esta versión."
             ),
         }
 
@@ -153,20 +124,17 @@ class BuscadorAcademico:
                 normalizados.append(doc)
             except Exception as exc:
                 logger.warning(
-                    "No se pudo normalizar un documento: %s",
-                    exc
+                    "Error al normalizar documento: %s", exc
                 )
 
-        # Deduplicación global.
+        # Deduplicación.
         unicos = self._deduplicar(normalizados)
 
-        # Se excluyen documentos con pertinencia nula.
         pertinentes = [
             d for d in unicos
             if d["relevancia_tematica"] > 0
         ]
 
-        # Primero resultados académicos; después contexto.
         academicos = [
             d for d in pertinentes if d["es_academica"]
         ]
@@ -191,39 +159,54 @@ class BuscadorAcademico:
             reverse=True
         )
 
-        # Los documentos de contexto no desplazan a los
-        # documentos académicos pertinentes.
+        # Prioridad a documentos académicos.
         seleccionados = academicos[:max_resultados]
 
-        espacio_restante = max_resultados - len(seleccionados)
+        restante = max_resultados - len(seleccionados)
 
-        if espacio_restante > 0:
-            seleccionados.extend(
-                contexto[:espacio_restante]
-            )
+        if restante > 0:
+            seleccionados.extend(contexto[:restante])
 
         self.resultados_recuperados = seleccionados
 
+        total_academicos = sum(
+            1 for d in seleccionados if d["es_academica"]
+        )
+
+        total_contexto = sum(
+            1 for d in seleccionados if d["es_contexto"]
+        )
+
+        fuentes_consultadas = sum(
+            1 for x in self._consultadas.values()
+            if x.get("estado") != "no_consultada"
+        )
+
+        # INFORME: se conservan claves compatibles.
         self.ultimo_informe = {
+
             "tema": tema,
             "estado": "completado",
+
+            # Claves antiguas y nuevas.
+            "total_recuperado": len(recuperados),
             "total_recuperados": len(recuperados),
+
             "total_normalizados": len(normalizados),
             "total_deduplicados": len(unicos),
             "total_pertinentes": len(pertinentes),
+
+            "total_final": len(seleccionados),
             "resultados_finales": len(seleccionados),
-            "resultados_academicos": len([
-                d for d in seleccionados if d["es_academica"]
-            ]),
-            "resultados_contexto": len([
-                d for d in seleccionados if d["es_contexto"]
-            ]),
-            "fuentes_consultadas": sum(
-                1 for x in self._consultadas.values()
-                if x.get("estado") != "no_consultada"
-            ),
+
+            "resultados_academicos": total_academicos,
+            "resultados_contexto": total_contexto,
+
+            "fuentes_consultadas": fuentes_consultadas,
+
             "fuentes": self._consultadas,
             "errores": self._errores,
+
             "nota_metodologica": (
                 "La pertinencia temática es una estimación "
                 "léxica inicial. No equivale a calidad científica "
@@ -233,21 +216,18 @@ class BuscadorAcademico:
 
         return seleccionados
 
-    # =========================================================
-    # CONTROL DE FUENTES
-    # =========================================================
+    # ======================================================
+    # EJECUCIÓN CONTROLADA DE FUENTES
+    # ======================================================
 
     def _ejecutar_fuente(
-        self,
-        nombre,
-        funcion,
-        tema,
-        recuperados
+        self, nombre, funcion, tema, recuperados
     ):
 
         inicio = time.time()
 
         try:
+
             resultados = funcion(tema) or []
 
             if not isinstance(resultados, list):
@@ -258,7 +238,9 @@ class BuscadorAcademico:
             self._conteo_fuentes[nombre] += len(resultados)
 
             self._consultadas[nombre] = {
-                "estado": "correcto" if resultados else "sin_resultados",
+                "estado": (
+                    "correcto" if resultados else "sin_resultados"
+                ),
                 "resultados": len(resultados),
                 "duracion_segundos": round(
                     time.time() - inicio, 2
@@ -267,10 +249,10 @@ class BuscadorAcademico:
 
         except requests.exceptions.HTTPError as exc:
 
-            codigo = None
-
-            if exc.response is not None:
-                codigo = exc.response.status_code
+            codigo = (
+                exc.response.status_code
+                if exc.response is not None else None
+            )
 
             if codigo == 429:
                 detalle = "Límite de solicitudes alcanzado (HTTP 429)."
@@ -289,6 +271,7 @@ class BuscadorAcademico:
             }
 
         except requests.exceptions.Timeout:
+
             detalle = "Tiempo de espera agotado."
 
             self._errores[nombre] = detalle
@@ -299,6 +282,7 @@ class BuscadorAcademico:
             }
 
         except requests.exceptions.RequestException as exc:
+
             detalle = str(exc)
 
             self._errores[nombre] = detalle
@@ -309,6 +293,7 @@ class BuscadorAcademico:
             }
 
         except Exception as exc:
+
             detalle = str(exc)
 
             self._errores[nombre] = detalle
@@ -318,31 +303,35 @@ class BuscadorAcademico:
                 "detalle": detalle,
             }
 
-    # =========================================================
+    # ======================================================
     # PETICIONES HTTP
-    # =========================================================
+    # ======================================================
 
     def _get_json(self, url, params=None):
+
         response = self.session.get(
             url,
             params=params,
             timeout=self.timeout
         )
+
         response.raise_for_status()
         return response.json()
 
     def _get_text(self, url, params=None):
+
         response = self.session.get(
             url,
             params=params,
             timeout=self.timeout
         )
+
         response.raise_for_status()
         return response.text
 
-    # =========================================================
+    # ======================================================
     # NORMALIZACIÓN
-    # =========================================================
+    # ======================================================
 
     def _normalizar(self, documento):
 
@@ -356,19 +345,23 @@ class BuscadorAcademico:
         autores_lista = documento.get("autores_lista")
 
         if not autores_lista:
+
             autores = documento.get("autores", [])
 
             if isinstance(autores, str):
                 autores_lista = [
-                    a.strip() for a in autores.split(";")
+                    a.strip()
+                    for a in autores.split(";")
                     if a.strip()
                 ]
+
             elif isinstance(autores, list):
                 autores_lista = [
                     self._nombre_autor(a)
                     for a in autores
                     if self._nombre_autor(a)
                 ]
+
             else:
                 autores_lista = []
 
@@ -380,12 +373,17 @@ class BuscadorAcademico:
 
         autores_texto = "; ".join(autores_lista)
 
-        anio = documento.get("anio") or documento.get("year")
+        anio = (
+            documento.get("anio")
+            or documento.get("year")
+        )
 
         try:
             anio = int(str(anio)[:4]) if anio else None
+
             if anio and (anio < 1400 or anio > 2100):
                 anio = None
+
         except (ValueError, TypeError):
             anio = None
 
@@ -421,13 +419,13 @@ class BuscadorAcademico:
         )
 
         idioma = self._limpiar(
-            documento.get("idioma")
-            or "desconocido"
+            documento.get("idioma") or "desconocido"
         )
 
         tipo_fuente = documento.get("tipo_fuente")
 
         if not tipo_fuente:
+
             if fuente in (
                 "Wikipedia ES",
                 "Wikipedia EN",
@@ -435,13 +433,18 @@ class BuscadorAcademico:
                 "DuckDuckGo"
             ):
                 tipo_fuente = "contexto"
+
             elif fuente == "Open Library":
                 tipo_fuente = "catalogo"
+
             else:
                 tipo_fuente = "academica"
 
         es_academica = tipo_fuente == "academica"
-        es_contexto = tipo_fuente in ("contexto", "catalogo")
+
+        es_contexto = tipo_fuente in (
+            "contexto", "catalogo"
+        )
 
         texto_completo = bool(
             documento.get("texto_completo_disponible", False)
@@ -459,7 +462,7 @@ class BuscadorAcademico:
             or self._hash_documento(titulo, anio, fuente)
         )
 
-        resultado = {
+        return {
             "documento_id": str(identificador),
             "titulo": titulo,
             "autores": autores_texto,
@@ -486,18 +489,16 @@ class BuscadorAcademico:
             "motivos_pertinencia": [],
         }
 
-        return resultado
-
     def _nombre_autor(self, autor):
 
         if isinstance(autor, str):
             return autor.strip()
 
         if isinstance(autor, dict):
+
             nombre = (
                 autor.get("name")
                 or autor.get("display_name")
-                or autor.get("given")
             )
 
             if nombre:
@@ -532,17 +533,15 @@ class BuscadorAcademico:
             base.encode("utf-8")
         ).hexdigest()[:20]
 
-    # =========================================================
+    # ======================================================
     # PERTINENCIA TEMÁTICA
-    # =========================================================
+    # ======================================================
 
     def _tokens(self, texto):
 
-        texto = str(texto or "").lower()
-
         tokens = re.findall(
             r"[a-záéíóúüñ]{3,}",
-            texto
+            str(texto or "").lower()
         )
 
         stopwords = {
@@ -550,31 +549,33 @@ class BuscadorAcademico:
             "los", "una", "uno", "unos", "unas", "sobre",
             "entre", "desde", "hasta", "como", "este",
             "esta", "estos", "estas", "the", "and", "for",
-            "with", "from", "into", "using", "based", "through",
-            "das", "dos", "uma", "com", "para", "por"
+            "with", "from", "into", "using", "based",
+            "through", "das", "dos", "uma"
         }
 
-        return [
-            t for t in tokens
-            if t not in stopwords
-        ]
+        return [t for t in tokens if t not in stopwords]
 
     def _calcular_pertinencia(self, documento, tema):
 
         tokens_tema = set(self._tokens(tema))
 
         if not tokens_tema:
+
             documento["relevancia_tematica"] = 0.0
+
             documento["motivos_pertinencia"] = [
                 "Tema sin términos suficientes para evaluar."
             ]
+
             return
 
-        titulo = documento["titulo"].lower()
-        resumen = documento["resumen"].lower()
+        tokens_titulo = set(
+            self._tokens(documento["titulo"])
+        )
 
-        tokens_titulo = set(self._tokens(titulo))
-        tokens_resumen = set(self._tokens(resumen))
+        tokens_resumen = set(
+            self._tokens(documento["resumen"])
+        )
 
         coincidencias_titulo = (
             tokens_tema & tokens_titulo
@@ -598,8 +599,9 @@ class BuscadorAcademico:
         )
 
         frase_tema = " ".join(self._tokens(tema))
-
-        frase_titulo = " ".join(self._tokens(titulo))
+        frase_titulo = " ".join(
+            self._tokens(documento["titulo"])
+        )
 
         if frase_tema and frase_tema in frase_titulo:
             puntuacion += 0.15
@@ -631,9 +633,9 @@ class BuscadorAcademico:
 
         documento["motivos_pertinencia"] = motivos
 
-    # =========================================================
+    # ======================================================
     # DEDUPLICACIÓN
-    # =========================================================
+    # ======================================================
 
     def _deduplicar(self, documentos):
 
@@ -646,14 +648,17 @@ class BuscadorAcademico:
 
             if doi:
                 clave = "doi:" + doi
+
             else:
                 titulo = self._normalizar_titulo(
                     doc.get("titulo", "")
                 )
+
                 anio = doc.get("anio") or ""
+
                 clave = f"titulo:{titulo}|{anio}"
 
-            if not clave or clave == "titulo:|":
+            if clave == "titulo:|":
                 continue
 
             if clave not in unicos:
@@ -663,19 +668,25 @@ class BuscadorAcademico:
 
             existente = unicos[clave]
 
-            # Se conserva el registro con más metadatos.
-            if self._completitud(doc) > self._completitud(existente):
+            if self._completitud(doc) > self._completitud(
+                existente
+            ):
+
                 origenes = set(
                     existente.get("origenes", [])
                     + doc.get("origenes", [])
                 )
+
                 doc["origenes"] = sorted(origenes)
                 unicos[clave] = doc
+
             else:
+
                 origenes = set(
                     existente.get("origenes", [])
                     + doc.get("origenes", [])
                 )
+
                 existente["origenes"] = sorted(origenes)
 
         return [unicos[k] for k in orden]
@@ -703,9 +714,9 @@ class BuscadorAcademico:
             1 for campo in campos if doc.get(campo)
         )
 
-    # =========================================================
-    # CONECTOR: CROSSREF
-    # =========================================================
+    # ======================================================
+    # CROSSREF
+    # ======================================================
 
     def _buscar_crossref(self, tema):
 
@@ -757,9 +768,9 @@ class BuscadorAcademico:
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: OPENALEX
-    # =========================================================
+    # ======================================================
+    # OPENALEX
+    # ======================================================
 
     def _buscar_openalex(self, tema):
 
@@ -782,6 +793,7 @@ class BuscadorAcademico:
             autores = []
 
             for autoria in item.get("authorships", []):
+
                 autor = autoria.get("author", {})
                 nombre = autor.get("display_name")
 
@@ -823,9 +835,9 @@ class BuscadorAcademico:
             palabras[i] for i in sorted(palabras)
         )
 
-    # =========================================================
-    # CONECTOR: SEMANTIC SCHOLAR
-    # =========================================================
+    # ======================================================
+    # SEMANTIC SCHOLAR
+    # ======================================================
 
     def _buscar_semantic_scholar(self, tema):
 
@@ -867,9 +879,9 @@ class BuscadorAcademico:
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: EUROPE PMC
-    # =========================================================
+    # ======================================================
+    # EUROPE PMC
+    # ======================================================
 
     def _buscar_europe_pmc(self, tema):
 
@@ -889,7 +901,10 @@ class BuscadorAcademico:
 
             autores = []
 
-            for autor in item.get("authorList", {}).get("author", []):
+            for autor in item.get(
+                "authorList", {}
+            ).get("author", []):
+
                 nombre = autor.get("fullName")
 
                 if nombre:
@@ -909,15 +924,17 @@ class BuscadorAcademico:
                 ),
                 "revista": item.get("journalTitle", ""),
                 "fuente": "Europe PMC",
-                "tipo_documento": item.get("pubType", "artículo"),
+                "tipo_documento": item.get(
+                    "pubType", "artículo"
+                ),
                 "tipo_fuente": "academica",
             })
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: PUBMED
-    # =========================================================
+    # ======================================================
+    # PUBMED
+    # ======================================================
 
     def _buscar_pubmed(self, tema):
 
@@ -958,15 +975,20 @@ class BuscadorAcademico:
 
             resumenes = [
                 x.text or ""
-                for x in articulo.findall(".//Abstract/AbstractText")
+                for x in articulo.findall(
+                    ".//Abstract/AbstractText"
+                )
             ]
 
             autores = []
 
             for autor in articulo.findall(".//Author"):
+
                 apellido = autor.findtext("LastName", "")
                 nombre = autor.findtext("ForeName", "")
-                colectivo = autor.findtext("CollectiveName", "")
+                colectivo = autor.findtext(
+                    "CollectiveName", ""
+                )
 
                 nombre_completo = (
                     colectivo or f"{nombre} {apellido}".strip()
@@ -980,6 +1002,7 @@ class BuscadorAcademico:
             for identificador in articulo.findall(
                 ".//ArticleId"
             ):
+
                 if identificador.attrib.get("IdType") == "doi":
                     doi = identificador.text or ""
                     break
@@ -1004,8 +1027,7 @@ class BuscadorAcademico:
                 "doi": doi,
                 "url": (
                     "https://pubmed.ncbi.nlm.nih.gov/"
-                    + str(pmid)
-                    + "/"
+                    + str(pmid) + "/"
                 ),
                 "revista": revista,
                 "fuente": "PubMed",
@@ -1014,9 +1036,9 @@ class BuscadorAcademico:
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: DOAJ
-    # =========================================================
+    # ======================================================
+    # DOAJ
+    # ======================================================
 
     def _buscar_doaj(self, tema):
 
@@ -1042,8 +1064,17 @@ class BuscadorAcademico:
             enlace = ""
 
             for link in bib.get("link", []):
+
                 if link.get("type") == "fulltext":
                     enlace = link.get("url", "")
+                    break
+
+            doi = ""
+
+            for identificador in bib.get("identifier", []):
+
+                if identificador.get("type") == "doi":
+                    doi = identificador.get("id", "")
                     break
 
             resultados.append({
@@ -1051,8 +1082,7 @@ class BuscadorAcademico:
                 "autores_lista": autores,
                 "anio": bib.get("year"),
                 "resumen": bib.get("abstract", ""),
-                "doi": bib.get("identifier", [{}])[0].get("id", "")
-                    if bib.get("identifier") else "",
+                "doi": doi,
                 "url": enlace,
                 "revista": (
                     bib.get("journal") or {}
@@ -1063,9 +1093,9 @@ class BuscadorAcademico:
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: ARXIV
-    # =========================================================
+    # ======================================================
+    # ARXIV
+    # ======================================================
 
     def _buscar_arxiv(self, tema):
 
@@ -1126,9 +1156,9 @@ class BuscadorAcademico:
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: CORE
-    # =========================================================
+    # ======================================================
+    # CORE
+    # ======================================================
 
     def _buscar_core(self, tema):
 
@@ -1147,13 +1177,13 @@ class BuscadorAcademico:
             autores = []
 
             for autor in item.get("authors", []):
+
                 nombre = autor.get("name")
 
                 if nombre:
                     autores.append(nombre)
 
-            # CORE puede devolver una lista vacía.
-            # No se indexa directamente [0].
+            # Evita el error de lista vacía.
             urls = item.get("sourceFulltextUrls") or []
 
             url = (
@@ -1178,9 +1208,9 @@ class BuscadorAcademico:
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: OPEN LIBRARY
-    # =========================================================
+    # ======================================================
+    # OPEN LIBRARY
+    # ======================================================
 
     def _buscar_open_library(self, tema):
 
@@ -1196,11 +1226,9 @@ class BuscadorAcademico:
 
         for item in data.get("docs", []):
 
-            autores = item.get("author_name", [])
-
             resultados.append({
                 "titulo": item.get("title", ""),
-                "autores_lista": autores,
+                "autores_lista": item.get("author_name", []),
                 "anio": item.get("first_publish_year"),
                 "resumen": "",
                 "doi": "",
@@ -1216,9 +1244,9 @@ class BuscadorAcademico:
 
         return resultados
 
-    # =========================================================
-    # CONECTOR: DUCKDUCKGO
-    # =========================================================
+    # ======================================================
+    # DUCKDUCKGO
+    # ======================================================
 
     def _buscar_duckduckgo(self, tema):
 
@@ -1237,6 +1265,7 @@ class BuscadorAcademico:
         abstract = data.get("AbstractText", "")
 
         if abstract:
+
             resultados.append({
                 "titulo": data.get("Heading", tema),
                 "autores_lista": [],
@@ -1255,10 +1284,11 @@ class BuscadorAcademico:
             if not isinstance(item, dict):
                 continue
 
-            if "Topics" in item:
-                subitems = item.get("Topics", [])
-            else:
-                subitems = [item]
+            subitems = (
+                item.get("Topics", [])
+                if "Topics" in item
+                else [item]
+            )
 
             for subitem in subitems:
 
@@ -1283,9 +1313,9 @@ class BuscadorAcademico:
 
         return resultados[:8]
 
-    # =========================================================
-    # CONECTORES: WIKIPEDIA
-    # =========================================================
+    # ======================================================
+    # WIKIPEDIA
+    # ======================================================
 
     def _buscar_wikipedia(self, tema, idioma):
 
@@ -1320,7 +1350,8 @@ class BuscadorAcademico:
                 "resumen": item.get("snippet", ""),
                 "doi": "",
                 "url": (
-                    f"https://{idioma}.wikipedia.org/?curid={pageid}"
+                    f"https://{idioma}.wikipedia.org/"
+                    f"?curid={pageid}"
                 ),
                 "revista": "",
                 "fuente": {
@@ -1344,9 +1375,9 @@ class BuscadorAcademico:
     def _buscar_wikipedia_pt(self, tema):
         return self._buscar_wikipedia(tema, "pt")
 
-    # =========================================================
-    # CIERRE
-    # =========================================================
+    # ======================================================
+    # CIERRE DE SESIÓN
+    # ======================================================
 
     def cerrar(self):
 
