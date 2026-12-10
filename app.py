@@ -11,6 +11,7 @@ streamlit run app.py
 import streamlit as st
 import os
 import tempfile
+import json
 from datetime import date
 
 # ── Configuración ─────────────────────────────────────────────────────────────
@@ -282,6 +283,7 @@ if submitted:
             "contexto": resultado["contexto"],
             "fuentes": resultado["fuentes_encontradas"],
             "datos": datos,
+            "control_calidad": resultado.get("control_calidad", {}),
         }
 
         st.success("Monografía generada correctamente.")
@@ -308,6 +310,54 @@ if st.session_state.resultado:
     st.success(
         f"✅ Monografía generada — {fuentes} fuentes académicas consultadas"
     )
+
+    # ── Auditoría académica ──────────────────────────────────────────────────
+    control_calidad = r.get("control_calidad", {})
+    if control_calidad:
+        st.markdown("### 🔎 Control de calidad académica")
+        resumen_qc = control_calidad.get("resumen", {})
+        total_qc = resumen_qc.get("total_hallazgos", 0)
+
+        if total_qc:
+            st.warning(
+                f"Se detectaron {total_qc} observaciones. "
+                "No se aplicaron correcciones automáticas; requieren revisión humana."
+            )
+        else:
+            st.success(
+                "No se detectaron alertas mediante las reglas automáticas. "
+                "Esto no sustituye la revisión académica humana."
+            )
+
+        met1, met2, met3, met4 = st.columns(4)
+        met1.metric("Críticas", resumen_qc.get("criticos", 0))
+        met2.metric("Altas", resumen_qc.get("altos", 0))
+        met3.metric("Medias", resumen_qc.get("medios", 0))
+        met4.metric("Total", total_qc)
+
+        for indice, hallazgo in enumerate(control_calidad.get("hallazgos", []), start=1):
+            titulo_h = (
+                f"{hallazgo.get('severidad', 'Observación')} · "
+                f"{hallazgo.get('categoria', 'General')} · "
+                f"{hallazgo.get('codigo', 'SIN_CODIGO')}"
+            )
+            with st.expander(titulo_h, expanded=(indice <= 3)):
+                st.write(hallazgo.get("observacion", ""))
+                st.caption("Evidencia detectada")
+                st.code(hallazgo.get("evidencia", "Sin fragmento"), language="text")
+                st.markdown("**Acción sugerida:** " + hallazgo.get("accion_sugerida", "Revisar manualmente."))
+                st.caption(hallazgo.get("estado", "Pendiente de revisión humana"))
+
+        st.caption(control_calidad.get("limitacion", "La auditoría automática no sustituye la revisión humana."))
+        st.download_button(
+            label="📥 Descargar informe de control de calidad (JSON)",
+            data=json.dumps(control_calidad, ensure_ascii=False, indent=2).encode("utf-8"),
+            file_name="control_calidad_monografia.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+
+        st.markdown("---")
 
     fecha = date.today().strftime("%Y%m%d")
 

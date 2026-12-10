@@ -1,17 +1,18 @@
 # 📚 MonografiasBot1
 
-Sistema multi-agente de redacción académica automatizada, construido con **Groq + LLaMA 3.3** y un orquestador que coordina agentes especializados para generar monografías completas en español.
+Sistema multi-agente de redacción académica automatizada, construido con **Groq API y el modelo configurable en `utils/config.py`** y un orquestador que coordina agentes especializados para generar monografías completas en español.
 
 ---
 
 ## ✨ Características
 
 - **Agente Orquestador** que coordina el pipeline completo
-- **4 agentes especializados**:
+- **4 agentes especializados de redacción**:
   - 📝 Agente Introducción
   - 📚 Agente Desarrollo (capítulos)
   - 🎯 Agente Conclusiones y Recomendaciones
   - 📖 Agente Referencias APA 7
+- **Control de Calidad Académica**: auditoría de estructura, coherencia, citas y afirmaciones; no modifica el texto y deja las observaciones para revisión humana.
 - **Búsqueda en 10 bases de datos** académicas abiertas
 - **Referencias en 3 idiomas**: español, inglés y portugués
 - Formato **APA 7ma edición** estricto
@@ -25,8 +26,10 @@ Sistema multi-agente de redacción académica automatizada, construido con **Gro
 ```
 monografias_bot/
 │
-├── main.py                  # Interfaz principal de usuario (CLI)
+├── app.py                   # Interfaz principal de Streamlit
+├── main.py                  # Entrada alternativa por consola (CLI)
 ├── orchestrator.py          # Agente Orquestador
+├── buscador.py              # Buscador académico multi-fuente
 ├── requirements.txt
 ├── README.md
 │
@@ -40,12 +43,13 @@ monografias_bot/
 │
 ├── research/
 │   ├── __init__.py
-│   └── buscador.py          # Motor de búsqueda multi-fuente
+│   └── webs_especializadas.py # Búsqueda por especialidad
 │
 └── utils/
     ├── __init__.py
     ├── config.py             # Configuración global (modelo, tokens, etc.)
-    └── formatter.py          # Ensamblado del documento final
+    ├── formatter.py          # Ensamblado del documento final
+    └── docx_generator.py     # Generación Word
 ```
 
 ---
@@ -89,6 +93,14 @@ set GROQ_API_KEY=gsk_tu_clave_aqui        # Windows
 
 ## ▶️ Uso
 
+Interfaz principal web:
+
+```bash
+streamlit run app.py
+```
+
+Entrada alternativa por consola:
+
 ```bash
 python main.py
 ```
@@ -111,7 +123,7 @@ El programa solicitará de forma interactiva:
 Usuario
    │
    ▼
-main.py  ──►  Orchestrator
+app.py (Streamlit) ──► Orchestrator
                     │
                     ├── BuscadorAcademico
                     │     ├── Semantic Scholar API
@@ -128,7 +140,11 @@ main.py  ──►  Orchestrator
                     ├── AgenteIntroduccion  ──► Groq/LLaMA
                     ├── AgenteDesarrollo    ──► Groq/LLaMA (por capítulo)
                     ├── AgenteConclusiones  ──► Groq/LLaMA
-                    └── AgenteReferencias   ──► Groq/LLaMA
+                    ├── AgenteReferencias   ──► Groq
+                    └── AgenteControlCalidad ──► Reglas deterministas
+                                                 │
+                                                 ▼
+                                     Informe para revisión humana
                                 │
                                 ▼
                          formatter.py
@@ -216,3 +232,24 @@ MAX_TOKENS_PER_SECTION = 8000        # tokens por sección
 ## 📄 Licencia
 
 MIT — libre uso académico y personal.
+
+## Control de Calidad Académica
+
+La generación incorpora una auditoría determinista mediante `agents/control_calidad.py`.
+Revisa señales de estructura, coherencia entre secciones, correspondencia básica entre
+citas y referencias, y afirmaciones cuantitativas que requieren respaldo. Los hallazgos
+se presentan en Streamlit y pueden descargarse como JSON.
+
+**La auditoría no reescribe el texto ni aplica correcciones.** Todas las observaciones
+quedan pendientes de revisión humana. Sus reglas son heurísticas y no certifican la
+veracidad de una afirmación, la autenticidad de una fuente ni el cumplimiento integral
+de APA 7.
+
+### Ejecutar pruebas del control de calidad
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+El control de calidad identifica inconsistencias probables; no demuestra que una fuente
+sea auténtica ni que una afirmación sea falsa. Todas las alertas requieren evaluación humana.

@@ -1,11 +1,12 @@
 """
 MonografiasBot1 — Agente Orquestador
 =====================================
-Coordina 4 sub-agentes:
+Coordina cuatro agentes redactores y un control de calidad determinista:
   1. AgenteIntroduccion
   2. AgenteDesarrollo
   3. AgenteConclusiones
   4. AgenteReferencias
+  5. AgenteControlCalidad (audita; no corrige automáticamente)
 """
 
 from groq import Groq
@@ -13,6 +14,7 @@ from agents.introduccion   import AgenteIntroduccion
 from agents.desarrollo     import AgenteDesarrollo
 from agents.conclusiones   import AgenteConclusiones
 from agents.referencias    import AgenteReferencias
+from agents.control_calidad import AgenteControlCalidad
 from buscador import BuscadorAcademico
 from research.webs_especializadas import BuscadorEspecializado
 from utils.formatter       import formatear_monografia
@@ -115,9 +117,18 @@ class Orchestrator:
         if callback: callback("🔧 Ensamblando monografía final...")
         monografia_final = formatear_monografia(resultado, contexto)
 
+        # ── FASE 7: Auditoría de calidad (no modifica el documento) ────────────
+        if callback: callback("🔎 Control de calidad académica revisando el documento...")
+        auditor_calidad = AgenteControlCalidad()
+        control_calidad = auditor_calidad.auditar(resultado, contexto)
+        if callback:
+            total_alertas = control_calidad["resumen"]["total_hallazgos"]
+            callback(f"   ✓ Auditoría completada: {total_alertas} observaciones para revisión humana")
+
         return {
             'monografia': monografia_final,
             'fuentes_encontradas': len(fuentes),
             'secciones': resultado,
             'contexto': contexto,
+            'control_calidad': control_calidad,
         }
